@@ -1,62 +1,79 @@
 # SGL reference and port mapping
 
-Source: [mrjacksonsapien/SGL](https://github.com/mrjacksonsapien/SGL), commit `7b0786b`. Engine in `sgl.js`, demo in `script.js`.
+Source: [mrjacksonsapien/SGL](https://github.com/mrjacksonsapien/SGL), commit `7b0786b`.
 
-## Public objects
+## Interface
 
-| SGL (JavaScript) | RustSGL today | Gap |
-| --- | --- | --- |
-| `Vector3(x, y, z)` | `Vector3` | Carries a hidden `_w`; no operators yet |
-| `Vector2(x, y)` | none | Needed for texture coordinates |
-| `Color(r, g, b)`, `Color.RED` | `Color`, `RED`, `GREEN`, `BLUE` | None |
-| `Vertex(position)` | `Vertex { position, color }` | Color moved from triangle to vertex (see below) |
-| `Triangle(v1, v2, v3, color)` | `Triangle { indices }` | No color; refers to vertices by index |
-| `Mesh(vertices, triangles, position)` | `Mesh::new(vertices, triangles)` | No position argument; default scale is wrong |
-| `mesh.rotation`, `.scale`, `.position` | `mesh.transform.*` | Nested in `Transform` |
-| `mesh.act` | none | Per-object behaviour |
-| `Cube(position)` | private, empty `Cube` | Not done |
-| `Camera(canvas, near, far, fov, position, orientation)` | `Camera { near, far, fov, transform }` | No constructor |
-| `Scene(camera)`, `add`, `remove`, `act` | `Scene::new()` | No camera argument, no methods |
-| `Renderer(canvas, scene).render()` | `Renderer::render` | Draws noise |
-| `SGLMath.cot`, `Matrix.*` | `math.rs` | Ported, with bugs |
+| SGL (JavaScript) | RustSGL |
+| --- | --- |
+| `new Vector3(x, y, z)`, `Vector2` | `Vector3::new(x, y, z)`, `Vector2` |
+| `new Color(r, g, b)`, `Color.RED` | `Color::new(r, g, b)`, `Color::RED` |
+| `new Vertex(position)` | `Vertex::new(position)` |
+| `new Triangle(v1, v2, v3, color)` | `Triangle::new(i1, i2, i3, color)` (indices into the mesh's vertices) |
+| `new Mesh(vertices, triangles, position)` | `Mesh::new(vertices, triangles, position)` |
+| `mesh.position`, `.rotation`, `.scale` | same |
+| `mesh.act = () => {...}` | `mesh.set_act(\|mesh, delta_time\| ...)` |
+| `new Cube(position)` | `Cube::new(position)` |
+| `new Camera(canvas, near, far, fov, position, orientation)` | `Camera::new(near, far, fov, position, orientation)` |
+| `new Scene(camera)`, `scene.currentCamera` | `Scene::new(camera)`, `scene.current_camera` |
+| `scene.add(mesh)` | `scene.add(mesh)`, which returns a `MeshId` |
+| `scene.remove(mesh)` | `scene.remove(id)` |
+| `mesh` (your own reference) | `scene.mesh_mut(id)` |
+| `scene.act()` | `scene.act(delta_time)`, called for you by `SGLContext` |
+| `new Renderer(canvas, scene).render()` | `renderer.render(&scene, buffer, width, height)` |
+| `Matrix.*`, `SGLMath.*` | `Matrix::*`, `SGLMath::*` |
+| Loop and input written by hand in `script.js` | `SGLContext` and the `SGLApp` trait |
 
-Window creation, the main loop and input are done by hand in `script.js`. In RustSGL the library does it (`SGLContext`, `SGLApp`). That is an addition, not a port.
+The differences come from Rust having one owner per object: the scene owns its meshes, so you hold a `MeshId`, and triangles name vertices by index. The canvas is gone because the window gives the size.
 
-### Why color matters
+The same script in both:
 
-SGL's cube has 8 vertices shared by 6 faces, and each face has its own color. That works because the color sits on the **triangle**. With one color per **vertex**, a shared corner can only have one color, so the cube would need 24 vertices. See [ARCHITECTURE.md](ARCHITECTURE.md) for the proposal.
+```js
+const cube = new sgl.Cube(new sgl.Vector3(0, 0, 3));
+scene.add(cube);
+cube.rotation.x += 1;
+```
 
-## Render pipeline (`Renderer.render`)
+```rust
+let cube = scene.add(Cube::new(Vector3::new(0.0, 0.0, 3.0)));
+scene.mesh_mut(cube).unwrap().rotation.x += 1.0;
+```
 
-| # | Step | SGL function | Space after the step |
+## Pipeline
+
+| # | Step | SGL function | RustSGL |
 | --- | --- | --- | --- |
-| 1 | Flatten meshes into two arrays, apply each mesh's model matrix | `convertSceneToFlatArrays` | world |
-| 2 | Apply view matrix | `applyMatrixToVertices` | view |
-| 3 | Drop triangles facing away | `cull` | view |
-| 4 | Apply projection matrix | `applyMatrixToVertices` | clip |
-| 5 | Cut triangles against 6 planes | `clip` | clip |
-| 6 | Divide x, y, z by w | `applyPerspectiveDivisionToClipVertices` | NDC (-1 to 1 cube) |
-| 7 | Convert to pixels | `mapNdcVerticesToScreenCoordinates` | screen |
-| 8 | Fill triangles with a depth test | `renderTriangles` | pixels |
+| 1 | Model matrix | `convertSceneToFlatArrays` | `Renderer::process_mesh` (model and view combined) |
+| 2 | View matrix | `applyMatrixToVertices` | same |
+| 3 | Back-face culling | `cull` | `faces_camera` |
+| 4 | Projection | `applyMatrixToVertices` | `process_mesh` |
+| 5 | Clipping | `clip` | `clip::clip`, only for triangles that cross a plane |
+| 6 | Divide by w | `applyPerspectiveDivisionToClipVertices` | `to_screen` |
+| 7 | To pixels | `mapNdcVerticesToScreenCoordinates` | `to_screen` |
+| 8 | Fill with depth test | `renderTriangles` | `ScreenTriangle::draw` |
 
-Keep this order in the port. It is the textbook pipeline and it is correct in structure.
+## Conventions kept from SGL
 
-Data layout in SGL: a triangle is 6 floats (3 vertex offsets, then r, g, b) and a vertex is 4 floats (x, y, z, w). The Rust constants say 3 and 7.
+- Row vectors: `v' = v * M`, translation in the last row, order `scale * rotation * translation`.
+- Angles in degrees; rotation is `yaw * pitch * roll`.
+- The camera looks toward **+Z**. **+X** shows on the **left** and **+Y** points **down**.
+- `camera.position` is **added** to the world, so it is the negated location of the eye. `position.y += 1` moves the view "up" on screen.
+- Pixels are sampled at their top-left corner, and both windings are filled.
 
-## Math conventions
+## Deliberately different
 
-- Matrices are 16 numbers, row by row.
-- Vectors are **row vectors**, on the left: `v' = v * M`. Translation sits in the last row. Order of application reads left to right: `scale * rotation * translation`.
-- Angles are in degrees.
-- Rotation: `yaw * pitch * roll`.
+- **Near plane.** SGL clips at about half of `near`, because its projection uses depth 0 to 1 and its clipper -1 to 1. RustSGL clips exactly at `near`.
+- **Clipping** keeps the winding order.
+- `Mesh::new` rejects out-of-range indices.
 
-## Quirks of the original
+## Checked against the original
 
-These are behaviours to decide about, not to copy blindly.
+Both engines rendered the same scenes at 640x480 and the pixels were compared (2026-12-13):
 
-1. **Screen axes are turned around.** The camera looks toward +Z, but +X appears on the **left** and +Y points **down**. A point at (+1, +1, 3) lands in the bottom-left of the screen.
-2. **`camera.position` is the negated position.** The view matrix adds it to every vertex instead of subtracting it. Together with quirk 1 the controls *feel* right, but `position.y += 1` moves the camera toward negative world Y.
-3. **The near plane is at about half of `near`.** The projection maps `near..far` to depth `0..1`, while the clipper assumes `-1..1`. With `near = 0.1`, geometry is kept down to about 0.05.
-4. **Winding is not preserved by the clipper**, so the rasterizer accepts both windings.
-5. **Rasterizer:** samples at pixel corners, has no shared-edge (top-left) rule, and does not clamp its loops to the screen (it relies on clipping).
-6. **Cost:** `vertices.indexOf` while flattening grows with vertices × triangles. The port already avoids this by using indices.
+| Scene | Pixels that differ |
+| --- | --- |
+| Demo cube | 0 |
+| 60 rotated and scaled cubes | 0.06% |
+| Same, with a moved and rotated camera | 0.03% |
+
+The remaining differences are single pixels on edges.

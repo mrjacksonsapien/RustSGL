@@ -4,54 +4,40 @@ Guide for anyone (human or AI agent) working in this repository.
 
 ## What this is
 
-RustSGL is a Rust port of [SGL](https://github.com/mrjacksonsapien/SGL), a small JavaScript 3D engine that renders entirely on the CPU. The port has two goals, in this order:
+RustSGL is a Rust port of [SGL](https://github.com/mrjacksonsapien/SGL), a small JavaScript 3D engine that renders entirely on the CPU. The goals, in order:
 
-1. **Much better performance** (compiled language, SIMD, later multithreading).
-2. **New features**: color blending, lighting, textures.
-
-The public interface should stay as close to SGL's as Rust reasonably allows: you build objects from `Vertex` and `Triangle`, bundle them in a `Mesh`, add meshes to a `Scene`, and view it through a `Camera`.
+1. **Much better performance** than SGL.
+2. **The same interface and behaviour**: `Vertex` and `Triangle` make a `Mesh`, meshes go in a `Scene`, a `Camera` looks at it. A scene ported from SGL draws the same picture.
+3. **Later, new features**: color blending, lighting, textures.
 
 ## Hard rules
 
 - **Software rasterizer only.** No GPU and no graphics or rendering library (no wgpu, OpenGL, Vulkan, DirectX, Skia and so on).
 - **3D math is written from scratch.** No linear algebra crate (no `glam`, `nalgebra`, `cgmath`).
-- **OOP-style public API.** Data-oriented layouts are welcome *inside* the renderer, not forced on the user of the library.
-- Allowed dependencies, and why:
-  - `winit`: opens the window and delivers input.
-  - `softbuffer`: copies a finished `u32` pixel array to the window. It draws nothing itself.
-  - `wide`: portable SIMD number types. It contains no 3D math.
-  - `rand`: only used by the placeholder noise renderer.
-- Ask before adding any other dependency (likely candidates later: `rayon` for threads, `gilrs` for gamepads).
+- **SGL is the contract.** Keep its names, argument order and conventions (including [the odd ones](docs/SGL_REFERENCE.md#conventions-kept-from-sgl)). Fix plain bugs, and optimize freely inside.
+- **OOP-style public API.** Data-oriented layouts belong inside the renderer.
+- Allowed dependencies: `winit` (window and input), `softbuffer` (copies a finished pixel array to the window), `wide` (SIMD number types). Ask before adding any other.
 
 ## Working with the owner
 
-- The owner wants to **understand** the project: explain what you are doing and why, including the Rust concepts involved.
-- Current phase (2026-12-13): **planning and documentation**. Ask before writing engine code.
-
-## Current state
-
-Early skeleton. A window opens and shows random noise; nothing 3D is drawn yet. The matrix code exists but is not called, and has bugs. See [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md). The project had not been built or run at the time of writing (no Rust toolchain was found on the machine used for the review).
+The owner wants to **understand** the project: explain what you are doing and why, including the Rust concepts involved.
 
 ## Map
 
 | Path | Content |
 | --- | --- |
-| `src/main.rs` | Empty demo app |
-| `src/sgl/types.rs` | `Color`, `Vector3`, `Transform`, `Vertex`, `Triangle`, `Mesh`, `Camera`, `Scene` |
-| `src/sgl/math.rs` | Matrix construction and vertex transform |
-| `src/sgl/sgl.rs` | Window, event loop, input events, `SGLApp` trait, placeholder `Renderer` |
-| [docs/SGL_REFERENCE.md](docs/SGL_REFERENCE.md) | How the original works and where each part lives in Rust |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Proposed design and the reasoning behind it |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Build order and open decisions |
-| [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) | Bugs found in review |
-
-## The reference
-
-SGL is one file of interest, `sgl.js`, plus the demo `script.js`. The docs here describe commit `7b0786b`. To read it, clone it **outside** this repository:
-
-```powershell
-gh repo clone mrjacksonsapien/SGL "$env:TEMP\sgl-ref"
-```
+| `src/scene.rs` | `Color`, `Vertex`, `Triangle`, `Mesh`, `Cube`, `Camera`, `Scene`, `MeshId` |
+| `src/math.rs` | `Vector2`, `Vector3`, `Matrix`, `SGLMath` |
+| `src/render/mod.rs` | `Renderer`: transform, cull, project, thread split |
+| `src/render/clip.rs` | Clipping |
+| `src/render/raster.rs` | Triangle filling (SIMD) |
+| `src/app.rs` | `SGLContext`, `SGLApp`, input events |
+| `src/main.rs` | Port of SGL's demo |
+| `examples/benchmark.rs` | Frame times without a window |
+| [docs/SGL_REFERENCE.md](docs/SGL_REFERENCE.md) | How SGL maps to this code |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design, reasons, measurements |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | What is next |
+| [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) | Known gaps |
 
 ## Commands
 
@@ -60,11 +46,37 @@ cargo run --release
 ```
 
 ```powershell
-cargo test
+cargo test --release
 ```
 
 ```powershell
-cargo clippy
+cargo clippy --all-targets
 ```
 
-There are no tests yet. Always judge performance in `--release`; debug builds are many times slower.
+```powershell
+cargo run --release --example benchmark
+```
+
+Judge performance in `--release` only, and measure before and after any optimization. Several "obvious" ones made things slower here (see [ARCHITECTURE.md](docs/ARCHITECTURE.md#performance)).
+
+## Setup on Windows without Visual Studio
+
+The GNU toolchain plus MinGW-w64 (which supplies the assembler that `dlltool` needs):
+
+```powershell
+winget install --id Rustlang.Rustup --exact --override "-y --default-host x86_64-pc-windows-gnu"
+```
+
+```powershell
+winget install --id BrechtSanders.WinLibs.POSIX.UCRT --exact
+```
+
+Then open a new terminal.
+
+## The reference
+
+SGL's engine is `sgl.js`, its demo `script.js`. The docs describe commit `7b0786b`. Clone it **outside** this repository:
+
+```powershell
+gh repo clone mrjacksonsapien/SGL "$env:TEMP\sgl-ref"
+```
