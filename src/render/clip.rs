@@ -15,8 +15,9 @@ const PLANES: [[f32; 4]; 6] = [
 /// A triangle gains at most one corner per plane.
 const MAX_CORNERS: usize = 3 + PLANES.len();
 
+/// Only the first four numbers of `v` are its position.
 #[inline]
-fn distance(plane: &[f32; 4], v: &[f32; 4]) -> f32 {
+fn distance<const N: usize>(plane: &[f32; 4], v: &[f32; N]) -> f32 {
     plane[0] * v[0] + plane[1] * v[1] + plane[2] * v[2] + plane[3] * v[3]
 }
 
@@ -30,16 +31,20 @@ pub(crate) fn outcode(v: &[f32; 4]) -> u8 {
     code
 }
 
-pub(crate) struct Polygon {
-    pub corners: [[f32; 4]; MAX_CORNERS],
+pub(crate) struct Polygon<const N: usize> {
+    pub corners: [[f32; N]; MAX_CORNERS],
     pub len: usize,
 }
 
 /// Clips against the planes named in `planes` (bits as in [`outcode`]).
 /// The corners keep their order, so the winding is preserved.
-pub(crate) fn clip(triangle: [[f32; 4]; 3], planes: u8) -> Polygon {
+///
+/// A corner is `[x, y, z, w]` followed by any values that change evenly across
+/// the triangle (texture coordinates), which are cut along with the position.
+/// `N` is a "const generic": the compiler builds one version per corner size.
+pub(crate) fn clip<const N: usize>(triangle: [[f32; N]; 3], planes: u8) -> Polygon<N> {
     let mut input = Polygon {
-        corners: [[0.0; 4]; MAX_CORNERS],
+        corners: [[0.0; N]; MAX_CORNERS],
         len: 3,
     };
     input.corners[..3].copy_from_slice(&triangle);
@@ -49,10 +54,10 @@ pub(crate) fn clip(triangle: [[f32; 4]; 3], planes: u8) -> Polygon {
             continue;
         }
         let mut output = Polygon {
-            corners: [[0.0; 4]; MAX_CORNERS],
+            corners: [[0.0; N]; MAX_CORNERS],
             len: 0,
         };
-        let mut push = |v: [f32; 4]| {
+        let mut push = |v: [f32; N]| {
             // The limit cannot be reached in exact math; this guards rounding.
             if output.len < MAX_CORNERS {
                 output.corners[output.len] = v;

@@ -6,3 +6,6 @@
 - **Only Windows has been run.** macOS and Linux are untested.
 - **Threads are started every frame.** A pool that stays alive would cost less.
 - **A shared edge may be drawn by both triangles.** Harmless with solid colors, but it will matter for transparency.
+- **Textures are unfiltered.** Up close they look blocky, far away they shimmer.
+- **Lighting is flat**, one brightness per triangle, and nothing casts a shadow.
+- **Textured triangles fill about 4 to 5 times slower than solid ones**, mostly the per-pixel division and image lookup.

@@ -26,7 +26,8 @@ The owner wants to **understand** the project: explain what you are doing and wh
 
 | Path | Content |
 | --- | --- |
-| `src/scene.rs` | `Color`, `Vertex`, `Triangle`, `Mesh`, `Cube`, `Camera`, `Scene`, `MeshId` |
+| `src/scene.rs` | `Color`, `Vertex`, `Triangle`, `Mesh`, `Cube`, `Camera`, `Scene`, `MeshId`, `DirectionalLight` |
+| `src/texture.rs` | `Texture`, BMP loading, color shading |
 | `src/math.rs` | `Vector2`, `Vector3`, `Matrix`, `SGLMath` |
 | `src/render/mod.rs` | `Renderer`: transform, cull, project, thread split |
 | `src/render/clip.rs` | Clipping |
@@ -34,6 +35,7 @@ The owner wants to **understand** the project: explain what you are doing and wh
 | `src/app.rs` | `SGLContext`, `SGLApp`, input events |
 | `src/main.rs` | Port of SGL's demo |
 | `examples/benchmark.rs` | Frame times without a window |
+| `examples/lighting.rs` | Lit and textured cubes |
 | [docs/SGL_REFERENCE.md](docs/SGL_REFERENCE.md) | How SGL maps to this code |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design, reasons, measurements |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | What is next |

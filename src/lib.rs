@@ -8,8 +8,10 @@ pub mod app;
 pub mod math;
 pub mod render;
 pub mod scene;
+pub mod texture;
 
 pub use app::{InputEvent, KeyCode, MouseButton, SGLApp, SGLContext};
 pub use math::{Matrix, SGLMath, Vector2, Vector3};
 pub use render::Renderer;
-pub use scene::{Camera, Color, Cube, Mesh, MeshId, Scene, Triangle, Vertex};
+pub use scene::{Camera, Color, Cube, DirectionalLight, Mesh, MeshId, Scene, Triangle, Vertex};
+pub use texture::{Texture, TextureError};

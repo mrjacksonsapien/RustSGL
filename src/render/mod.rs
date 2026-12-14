@@ -1,15 +1,17 @@
 //! The pipeline, in the same order as SGL: model and view transform, back-face
 //! culling, projection, clipping, pixel coordinates, then filling.
+//! Lighting is worked out per triangle, right after culling.
 
 mod clip;
 mod raster;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
-use crate::math::{Matrix, transform};
-use crate::scene::{Mesh, Scene};
-use raster::ScreenTriangle;
+use crate::math::{Matrix, Vector3, transform};
+use crate::scene::{DirectionalLight, Mesh, Scene};
+use crate::texture::{FULL_LIGHT, Texture, shade};
+use raster::{Paint, ScreenTriangle, Textured};
 
 /// Work, in pixels, used to decide how many threads to start.
 const WORK_PER_THREAD_SQUARED: usize = 20_000;
@@ -26,6 +28,8 @@ pub struct Renderer {
     view: Vec<[f32; 4]>,
     projected: Vec<[f32; 4]>,
     triangles: Vec<ScreenTriangle>,
+    textured: Vec<Textured>,
+    textures: Vec<Arc<Texture>>,
 }
 
 impl Default for Renderer {
@@ -47,6 +51,8 @@ impl Renderer {
             view: Vec::new(),
             projected: Vec::new(),
             triangles: Vec::new(),
+            textured: Vec::new(),
+            textures: Vec::new(),
         }
     }
 
@@ -64,9 +70,20 @@ impl Renderer {
         let view = Matrix::create_view_matrix(camera);
         let projection = Matrix::create_projection_matrix(camera, width as f32 / height as f32);
 
+        // The light is turned like the world is, so that it can be compared
+        // with triangles in view space. A `w` of 0 ignores the camera position.
+        let light = scene.light.map(|mut light| {
+            let d = light.direction;
+            let [x, y, z, _] = view.multiply_matrix_with_vertex([d.x, d.y, d.z, 0.0]);
+            light.direction = Vector3::new(x, y, z);
+            light
+        });
+
         self.triangles.clear();
+        self.textured.clear();
+        self.textures.clear();
         for mesh in scene.meshes() {
-            self.process_mesh(mesh, view, &projection, width, height);
+            self.process_mesh(mesh, view, &projection, light, width, height);
         }
 
         self.depth.resize(width * height, f32::INFINITY);
@@ -79,6 +96,7 @@ impl Renderer {
         mesh: &Mesh,
         view: Matrix,
         projection: &Matrix,
+        light: Option<DirectionalLight>,
         width: usize,
         height: usize,
     ) {
@@ -98,13 +116,19 @@ impl Renderer {
         self.projected
             .extend(self.view.iter().map(|&v| transform(&projection, v)));
 
+        let texture = mesh.texture.as_ref().map(|texture| {
+            self.textures.push(texture.clone()); // Copies the handle, not the image.
+            self.textures.len() as u32 - 1
+        });
+
         for triangle in &mesh.triangles {
             let [i, j, k] = triangle.indices;
             // `Mesh`'s fields are public, so an index can have been made invalid.
             if i.max(j).max(k) >= self.view.len() {
                 continue;
             }
-            if !faces_camera(self.view[i], self.view[j], self.view[k]) {
+            let normal = face_normal(self.view[i], self.view[j], self.view[k]);
+            if !faces_camera(normal, self.view[i]) {
                 continue;
             }
 
@@ -113,24 +137,46 @@ impl Renderer {
             if codes[0] & codes[1] & codes[2] != 0 {
                 continue; // All three are beyond the same plane.
             }
-
-            let color = triangle.color.to_u32();
             let crossed = codes[0] | codes[1] | codes[2];
-            let mut emit = |corners: [[f32; 4]; 3]| {
-                let screen = corners.map(|c| to_screen(c, width, height));
-                self.triangles
-                    .extend(ScreenTriangle::new(screen, color, width, height));
-            };
-            if crossed == 0 {
-                emit(corners); // Fully visible, the common case.
-            } else {
-                let polygon = clip::clip(corners, crossed);
-                for n in 2..polygon.len {
-                    emit([
-                        polygon.corners[0],
-                        polygon.corners[n - 1],
-                        polygon.corners[n],
-                    ]);
+            let level = light.map_or(FULL_LIGHT, |light| brightness(&light, normal));
+
+            match (texture, triangle.uvs) {
+                (Some(texture), Some(uvs)) => {
+                    let corners: [[f32; 6]; 3] = std::array::from_fn(|n| {
+                        let [x, y, z, w] = corners[n];
+                        [x, y, z, w, uvs[n].x, uvs[n].y]
+                    });
+                    let [a, b, c] = uvs;
+                    let uv_min = [a.x.min(b.x).min(c.x), a.y.min(b.y).min(c.y)];
+                    let uv_max = [a.x.max(b.x).max(c.x), a.y.max(b.y).max(c.y)];
+                    let uv_max = uv_max.map(f32::next_down);
+                    for_each_visible(corners, crossed, |corners| {
+                        let screen = corners.map(|c| to_screen(&c, width, height));
+                        let paint = Paint::Textured(self.textured.len() as u32);
+                        let Some(t) = ScreenTriangle::new(screen, paint, width, height) else {
+                            return;
+                        };
+                        let inverse_w = corners.map(|c| 1.0 / c[3]);
+                        let over_w = |n: usize| {
+                            t.plane(std::array::from_fn(|k| corners[k][n] * inverse_w[k]))
+                        };
+                        self.textured.push(Textured {
+                            planes: [t.plane(inverse_w), over_w(4), over_w(5)],
+                            uv_min,
+                            uv_max,
+                            texture,
+                            light: level,
+                        });
+                        self.triangles.push(t);
+                    });
+                }
+                _ => {
+                    let paint = Paint::Solid(shade(triangle.color.to_u32(), level));
+                    for_each_visible(corners, crossed, |corners| {
+                        let screen = corners.map(|c| to_screen(&c, width, height));
+                        self.triangles
+                            .extend(ScreenTriangle::new(screen, paint, width, height));
+                    });
                 }
             }
         }
@@ -140,6 +186,7 @@ impl Renderer {
     /// between threads. Bands never overlap, so threads need no locking per pixel.
     fn fill(&mut self, buffer: &mut [u32], width: usize, height: usize) {
         let triangles = &self.triangles;
+        let (textured, textures) = (&self.textured, &self.textures);
         // Each extra thread costs about as much to start as drawing thousands of
         // pixels, so the best count grows with the square root of the work.
         // The constants were tuned with `examples/benchmark.rs`.
@@ -159,7 +206,7 @@ impl Renderer {
             let end_row = first_row + depth.len() / width;
             for t in triangles {
                 if t.min_y < end_row && t.max_y > first_row {
-                    t.draw(color, depth, width, first_row);
+                    t.draw(color, depth, width, first_row, textured, textures);
                 }
             }
         };
@@ -194,21 +241,64 @@ impl Renderer {
     }
 }
 
-/// SGL's back-face test in view space: the normal given by the corner order must
-/// point toward the camera (which sits at the origin).
-fn faces_camera(a: [f32; 4], b: [f32; 4], c: [f32; 4]) -> bool {
+/// Splits a triangle into the triangles that are inside the view. `crossed`
+/// names the planes it sticks out of.
+fn for_each_visible<const N: usize>(
+    corners: [[f32; N]; 3],
+    crossed: u8,
+    mut emit: impl FnMut([[f32; N]; 3]),
+) {
+    if crossed == 0 {
+        emit(corners); // Fully visible, the common case.
+    } else {
+        let polygon = clip::clip(corners, crossed);
+        for n in 2..polygon.len {
+            emit([
+                polygon.corners[0],
+                polygon.corners[n - 1],
+                polygon.corners[n],
+            ]);
+        }
+    }
+}
+
+/// The direction the triangle faces, given by its corner order (view space).
+fn face_normal(a: [f32; 4], b: [f32; 4], c: [f32; 4]) -> [f32; 3] {
     let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    let normal = [
+    [
         u[1] * v[2] - u[2] * v[1],
         u[2] * v[0] - u[0] * v[2],
         u[0] * v[1] - u[1] * v[0],
-    ];
-    normal[0] * a[0] + normal[1] * a[1] + normal[2] * a[2] < 0.0
+    ]
+}
+
+/// SGL's back-face test: the normal must point toward the camera (which sits at
+/// the origin). `corner` is any corner of the triangle.
+fn faces_camera(normal: [f32; 3], corner: [f32; 4]) -> bool {
+    normal[0] * corner[0] + normal[1] * corner[1] + normal[2] * corner[2] < 0.0
+}
+
+/// How bright a triangle is, 0 to [`FULL_LIGHT`]. `light.direction` must be in
+/// view space, like `normal`.
+fn brightness(light: &DirectionalLight, normal: [f32; 3]) -> u32 {
+    let d = light.direction;
+    let dot = normal[0] * d.x + normal[1] * d.y + normal[2] * d.z;
+    let lengths = ((normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])
+        * (d.x * d.x + d.y * d.y + d.z * d.z))
+        .sqrt();
+    // The cosine of the angle between the face and the direction *to* the light.
+    let facing = if lengths > 0.0 {
+        (-dot / lengths).max(0.0)
+    } else {
+        0.0
+    };
+    let level = (light.ambient + light.diffuse * facing).clamp(0.0, 1.0);
+    (level * FULL_LIGHT as f32 + 0.5) as u32
 }
 
 /// Perspective division, then the same pixel mapping as SGL.
-fn to_screen(c: [f32; 4], width: usize, height: usize) -> [f32; 3] {
+fn to_screen<const N: usize>(c: &[f32; N], width: usize, height: usize) -> [f32; 3] {
     let inverse_w = 1.0 / c[3];
     [
         (c[0] * inverse_w + 1.0) * 0.5 * width as f32,
@@ -220,7 +310,7 @@ fn to_screen(c: [f32; 4], width: usize, height: usize) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::Vector3;
+    use crate::math::Vector2;
     use crate::scene::{Camera, Color, Cube, Triangle, Vertex};
 
     const W: usize = 640;
@@ -353,5 +443,162 @@ mod tests {
         for (w, h) in [(0, 0), (1, 1), (7, 3), (333, 1), (1, 333), (1001, 777)] {
             renderer.render(&scene, &mut vec![0; w * h], w, h);
         }
+    }
+
+    fn light(x: f32, y: f32, z: f32) -> DirectionalLight {
+        DirectionalLight::new(Vector3::new(x, y, z))
+    }
+
+    /// Red channel of the middle pixel.
+    fn center_red(image: &[u32]) -> u32 {
+        image[H / 2 * W + W / 2] >> 16
+    }
+
+    #[test]
+    fn light_depends_on_the_direction_a_face_is_turned() {
+        // The wall faces -Z, so light traveling toward +Z hits it head on.
+        for (direction, red) in [
+            (light(0.0, 0.0, 1.0), 255),
+            (light(0.0, 0.0, -1.0), 51), // From behind: ambient only.
+            (light(1.0, 0.0, 0.0), 51),  // Grazing.
+            (light(0.0, 0.0, 0.0), 51),  // No direction.
+        ] {
+            let mut scene = scene();
+            scene.light = Some(direction);
+            scene.add(wall(3.0, Color::RED));
+            let shown = center_red(&render(&scene, 1));
+            assert!(shown.abs_diff(red) <= 1, "{direction:?}: {shown}");
+        }
+    }
+
+    #[test]
+    fn light_stays_in_the_world_when_the_camera_turns() {
+        // A wall facing -X, seen by a camera turned to look at it.
+        let mut scene = scene();
+        scene.current_camera.orientation.y = 90.0;
+        let mut mesh = wall(3.0, Color::RED);
+        mesh.rotation.y = -90.0;
+        scene.add(mesh);
+        for (direction, red) in [(light(1.0, 0.0, 0.0), 255), (light(0.0, 0.0, 1.0), 51)] {
+            scene.light = Some(direction);
+            let shown = center_red(&render(&scene, 1));
+            assert!(shown.abs_diff(red) <= 1, "{direction:?}: {shown}");
+        }
+    }
+
+    #[test]
+    fn every_cube_face_points_outward() {
+        let mesh = Cube::new(Vector3::default());
+        for t in &mesh.triangles {
+            let [a, b, c] = t.indices.map(|i| {
+                let p = mesh.vertices[i].position;
+                [p.x, p.y, p.z, 1.0]
+            });
+            let n = face_normal(a, b, c);
+            assert!(n[0] * a[0] + n[1] * a[1] + n[2] * a[2] > 0.0);
+        }
+    }
+
+    /// 2x2 image: red and green on top, blue and white below.
+    fn four_colors() -> Arc<Texture> {
+        let white = Color::new(255, 255, 255);
+        let colors = [Color::RED, Color::GREEN, Color::BLUE, white];
+        Arc::new(Texture::new(2, 2, &colors))
+    }
+
+    #[test]
+    fn every_face_of_a_textured_cube_is_upright() {
+        // Turn each face of the cube toward the camera in the upright way.
+        for (x, y) in [
+            (0.0, 0.0),
+            (0.0, 90.0),
+            (0.0, 180.0),
+            (0.0, 270.0),
+            (90.0, 0.0),
+            (-90.0, 0.0),
+        ] {
+            let mut scene = scene();
+            let mut cube = Cube::textured(Vector3::new(0.0, 0.0, 3.0), four_colors());
+            cube.rotation = Vector3::new(x, y, 0.0);
+            scene.add(cube);
+            let image = render(&scene, 1);
+            let at = |dx: isize, dy: isize| {
+                image[(H as isize / 2 + dy) as usize * W + (W as isize / 2 + dx) as usize]
+            };
+            let seen = [at(-20, -20), at(20, -20), at(-20, 20), at(20, 20)];
+            assert_eq!(
+                seen,
+                [0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF],
+                "rotation {x}, {y}"
+            );
+        }
+    }
+
+    /// A floor 1 below the eye from `near` to `far`, its texture green on the
+    /// far half and red on the near half.
+    fn floor(near: f32, far: f32) -> Mesh {
+        let corner = |x: f32, z: f32| Vertex::new(Vector3::new(x, 1.0, z));
+        let uv = Vector2::new;
+        let white = Color::new(255, 255, 255);
+        let mut mesh = Mesh::new(
+            vec![
+                corner(9.0, far),
+                corner(-9.0, far),
+                corner(-9.0, near),
+                corner(9.0, near),
+            ],
+            vec![
+                Triangle::new(0, 1, 2, white).with_uvs([uv(0.0, 0.0), uv(1.0, 0.0), uv(1.0, 1.0)]),
+                Triangle::new(0, 2, 3, white).with_uvs([uv(0.0, 0.0), uv(1.0, 1.0), uv(0.0, 1.0)]),
+            ],
+            Vector3::default(),
+        );
+        mesh.texture = Some(Arc::new(Texture::new(1, 2, &[Color::GREEN, Color::RED])));
+        mesh
+    }
+
+    /// The row where the middle column turns from the far color to the near one.
+    fn color_change_row(image: &[u32]) -> usize {
+        (H / 2..H)
+            .find(|&y| image[y * W + W / 2] == Color::RED.to_u32())
+            .expect("red below green")
+    }
+
+    #[test]
+    fn textures_follow_perspective() {
+        // The middle of the floor is at z = 5. With the eye 1 above it and a
+        // 90 degree view, that is H/2 * 1/5 = 48 rows below the center.
+        // Ignoring perspective would put the change halfway between the ends.
+        let mut scene = scene();
+        scene.add(floor(2.0, 8.0));
+        let row = color_change_row(&render(&scene, 1));
+        assert!(row.abs_diff(H / 2 + 48) <= 1, "{row}");
+    }
+
+    #[test]
+    fn clipping_keeps_the_texture_in_place() {
+        // The floor starts behind the camera, so it is cut at the near plane.
+        // Its middle is at z = 4: H/2 * 1/4 = 60 rows below the center.
+        let mut scene = scene();
+        scene.add(floor(-1.0, 9.0));
+        assert!(color_change_row(&render(&scene, 1)).abs_diff(H / 2 + 60) <= 1);
+    }
+
+    #[test]
+    fn threads_do_not_change_a_lit_textured_image() {
+        let mut scene = scene();
+        scene.light = Some(light(0.3, 1.0, 0.5));
+        let texture = four_colors();
+        for i in 0..200 {
+            let position = Vector3::new(
+                (i % 20) as f32 * 0.4 - 4.0,
+                (i / 20) as f32 * 0.4 - 2.0,
+                4.0,
+            );
+            let mut cube = Cube::textured(position, texture.clone());
+            cube.rotation = Vector3::new(i as f32 * 17.0, i as f32 * 29.0, 0.0);
+            scene.add(cube);
+        }
+        assert!(render(&scene, 1) == render(&scene, 8));
     }
 }

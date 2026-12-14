@@ -1,6 +1,9 @@
 //! The objects you build a 3D world with.
 
-use crate::math::Vector3;
+use std::sync::Arc;
+
+use crate::math::{Vector2, Vector3};
+use crate::texture::Texture;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Color {
@@ -44,6 +47,10 @@ impl Vertex {
 pub struct Triangle {
     pub indices: [usize; 3],
     pub color: Color,
+    /// Where each corner sits on the mesh's texture: `(0, 0)` is the image's
+    /// top-left, `(1, 1)` its bottom-right, and values outside repeat it.
+    /// Not part of SGL.
+    pub uvs: Option<[Vector2; 3]>,
 }
 
 impl Triangle {
@@ -51,7 +58,17 @@ impl Triangle {
         Self {
             indices: [vertex1, vertex2, vertex3],
             color,
+            uvs: None,
         }
+    }
+
+    /// The same triangle, showing the mesh's texture instead of its color.
+    ///
+    /// UVs belong to the triangle's corners, not to the vertices, because faces
+    /// that share a vertex usually need different ones there.
+    pub const fn with_uvs(mut self, uvs: [Vector2; 3]) -> Self {
+        self.uvs = Some(uvs);
+        self
     }
 }
 
@@ -63,6 +80,9 @@ pub struct Mesh {
     pub position: Vector3,
     pub rotation: Vector3,
     pub scale: Vector3,
+    /// Image shown by the triangles that have UVs. `Arc` lets many meshes share
+    /// one image without copying it. Not part of SGL.
+    pub texture: Option<Arc<Texture>>,
     act: Option<Act>,
 }
 
@@ -82,6 +102,7 @@ impl Mesh {
             position,
             rotation: Vector3::new(0.0, 0.0, 0.0),
             scale: Vector3::new(1.0, 1.0, 1.0),
+            texture: None,
             act: None,
         }
     }
@@ -142,6 +163,62 @@ impl Cube {
 
         Mesh::new(vertices, triangles, position)
     }
+
+    /// A [`Cube`] with the whole texture upright on each of its six faces.
+    /// Not part of SGL.
+    pub fn textured(position: Vector3, texture: Arc<Texture>) -> Mesh {
+        let mut mesh = Cube::new(position);
+        for triangle in &mut mesh.triangles {
+            let corners = triangle.indices.map(|i| mesh.vertices[i].position);
+            triangle.uvs = Some(face_uvs(corners));
+        }
+        mesh.texture = Some(texture);
+        mesh
+    }
+}
+
+/// UVs for a triangle lying on a face of [`Cube`], with the image upright when
+/// seen from outside. In SGL's world +Y is down and +X shows on the left.
+fn face_uvs(corners: [Vector3; 3]) -> [Vector2; 3] {
+    let [a, b, c] = corners;
+    // All corners of a face share one coordinate (-1 or 1), which names the face.
+    corners.map(|p| {
+        let (right, down) = if a.x == b.x && b.x == c.x {
+            (-a.x * p.z, p.y)
+        } else if a.y == b.y && b.y == c.y {
+            (-p.x, a.y * p.z)
+        } else {
+            (a.z * p.x, p.y)
+        };
+        Vector2::new(0.5 + 0.5 * right, 0.5 + 0.5 * down)
+    })
+}
+
+/// Light arriving from one direction everywhere, like sunlight. Not part of SGL.
+///
+/// Each triangle gets one brightness, from how directly it faces the light:
+/// `ambient + diffuse * facing`, at most 1 (the triangle's own colors).
+/// It casts no shadows.
+#[derive(Debug, Clone, Copy)]
+pub struct DirectionalLight {
+    /// The way the light travels, in world coordinates. Any length above 0.
+    /// Remember that +Y is down, so light from above has a positive `y`.
+    pub direction: Vector3,
+    /// Brightness of triangles the light does not reach, from 0 to 1.
+    pub ambient: f32,
+    /// Brightness added to a triangle that faces the light head on.
+    pub diffuse: f32,
+}
+
+impl DirectionalLight {
+    /// A light with a dim ambient part, so that no side is pitch black.
+    pub const fn new(direction: Vector3) -> Self {
+        Self {
+            direction,
+            ambient: 0.2,
+            diffuse: 0.8,
+        }
+    }
 }
 
 /// Follows SGL's conventions: the camera looks toward +Z, +X shows on the left,
@@ -192,6 +269,8 @@ struct Slot {
 
 pub struct Scene {
     pub current_camera: Camera,
+    /// `None`, the default, shows every color as it is, like SGL.
+    pub light: Option<DirectionalLight>,
     slots: Vec<Slot>,
 }
 
@@ -199,6 +278,7 @@ impl Scene {
     pub fn new(camera: Camera) -> Self {
         Self {
             current_camera: camera,
+            light: None,
             slots: Vec::new(),
         }
     }

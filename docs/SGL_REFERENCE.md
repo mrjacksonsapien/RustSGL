@@ -39,6 +39,20 @@ let cube = scene.add(Cube::new(Vector3::new(0.0, 0.0, 3.0)));
 scene.mesh_mut(cube).unwrap().rotation.x += 1.0;
 ```
 
+## Added beyond SGL
+
+All optional: a scene that uses none of them draws as before.
+
+| RustSGL | What it does |
+| --- | --- |
+| `scene.light = Some(DirectionalLight::new(direction))` | One brightness per triangle, from the angle to the light. No shadows. |
+| `Texture::from_fn`, `Texture::new`, `Texture::load_bmp` | An image, made in code or read from a 24/32 bit BMP |
+| `mesh.texture = Some(Arc::new(texture))` | The mesh's image |
+| `Triangle::new(..).with_uvs([a, b, c])` | Where the triangle's corners sit on it; replaces the color |
+| `Cube::textured(position, texture)` | A cube with the image on every face |
+
+`cargo run --release --example lighting` shows them.
+
 ## Pipeline
 
 | # | Step | SGL function | RustSGL |

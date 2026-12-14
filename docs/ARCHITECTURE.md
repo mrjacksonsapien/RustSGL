@@ -60,10 +60,12 @@ Measured and **rejected**:
 
 Ideas not yet tried: a thread pool that stays alive between frames, transforming 8 vertices at once, sorting triangles front to back.
 
-## Preparing for lighting and textures
+## Lighting and textures
 
-- **Color blending:** give `Triangle` an optional color per corner. A color per vertex would not work: SGL's cube shares 8 corners between faces of different colors.
-- **Lighting** needs normals: per face first, per corner later.
-- **Textures** need UVs and **perspective-correct** interpolation: interpolate `u/w`, `v/w` and `1/w`, then divide per pixel.
-- **Clipping** will have to interpolate these values along with positions.
-- Image loading: a small own loader (BMP or PPM) keeps the from-scratch spirit.
+**Lighting** is worked out once per triangle, in view space: the cross product already made for back-face culling is the normal, and the light's direction is turned by the view matrix to match. `ambient + diffuse * max(0, cos angle)` gives a brightness. A solid triangle has its color darkened right there, so lighting adds nothing per pixel.
+
+**Textures** need a UV per pixel. `u` and `v` do not change evenly across the screen under perspective, but `u/w`, `v/w` and `1/w` do, so each is a flat function like depth, and the pixel divides: `u = (u/w) / (1/w)`. Clipping is generic over the corner size (`clip::<6>` carries `u, v` along). UVs belong to triangle corners, not vertices, because faces sharing a vertex need different ones. Each pixel's UV is held inside the range of its triangle's corners, so a pixel exactly on an edge does not wrap to the other side of the image.
+
+Solid and textured triangles share the pixel loop (`ScreenTriangle::scan`), which is generic over what to write, and only textured ones carry the extra data.
+
+**Color blending** (not done): give `Triangle` an optional color per corner, interpolated like UVs.

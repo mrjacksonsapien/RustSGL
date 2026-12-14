@@ -4,7 +4,38 @@
 //! a flat function of x and y (`a*x + b*y + c`), so moving one pixel to the
 //! right only adds `a`. Depth behaves the same way.
 
+use std::sync::Arc;
+
 use wide::{CmpGe, CmpLt, f32x8};
+
+use crate::texture::{Texture, shade};
+
+const LANES: [f32; 8] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+
+/// Where a triangle's pixel colors come from.
+#[derive(Clone, Copy)]
+pub(crate) enum Paint {
+    /// One color for every pixel, lighting already applied.
+    Solid(u32),
+    /// Position in the renderer's list of [`Textured`].
+    Textured(u32),
+}
+
+/// What only textured triangles need. Kept apart so solid ones stay small.
+pub(crate) struct Textured {
+    /// `[a, b, c]` of `1/w`, `u/w` and `v/w`. Unlike `u` and `v` themselves,
+    /// these change evenly across the screen, so perspective comes out right.
+    pub planes: [[f32; 3]; 3],
+    /// Smallest and largest `[u, v]` the pixels may use: the range of the
+    /// corners, stopping just short of the largest. A pixel exactly on an edge
+    /// would otherwise wrap around and show the opposite side of the image.
+    pub uv_min: [f32; 2],
+    pub uv_max: [f32; 2],
+    /// Position in the renderer's list of textures.
+    pub texture: u32,
+    /// Brightness, 0 to 256.
+    pub light: u32,
+}
 
 /// A triangle already in pixel coordinates, ready to fill.
 #[derive(Clone, Copy)]
@@ -13,7 +44,9 @@ pub(crate) struct ScreenTriangle {
     edges: [[f32; 3]; 3],
     /// `[a, b, c]` of the depth.
     depth: [f32; 3],
-    color: u32,
+    /// Twice the triangle's size in pixels.
+    area: f32,
+    paint: Paint,
     min_x: usize,
     max_x: usize,
     pub min_y: usize,
@@ -22,7 +55,7 @@ pub(crate) struct ScreenTriangle {
 
 impl ScreenTriangle {
     /// Corners are `[x, y, depth]`. Returns `None` if no pixel can be covered.
-    pub fn new(corners: [[f32; 3]; 3], color: u32, width: usize, height: usize) -> Option<Self> {
+    pub fn new(corners: [[f32; 3]; 3], paint: Paint, width: usize, height: usize) -> Option<Self> {
         let [p0, p1, p2] = corners;
         let edge = |from: [f32; 3], to: [f32; 3]| {
             [
@@ -44,11 +77,6 @@ impl ScreenTriangle {
         }
         let area = area.abs();
 
-        // Depth is the corner depths weighted by the edge functions.
-        let depth = std::array::from_fn(|k| {
-            (edges[0][k] * p0[2] + edges[1][k] * p1[2] + edges[2][k] * p2[2]) / area
-        });
-
         let low = |a: f32, b: f32, c: f32| a.min(b).min(c).floor().max(0.0) as usize;
         let high = |a: f32, b: f32, c: f32, limit: usize| {
             (a.max(b).max(c).ceil().max(0.0) as usize).min(limit)
@@ -61,14 +89,26 @@ impl ScreenTriangle {
             return None;
         }
 
-        Some(Self {
+        let mut triangle = Self {
             edges,
-            depth,
-            color,
+            depth: [0.0; 3],
+            area,
+            paint,
             min_x,
             max_x,
             min_y,
             max_y,
+        };
+        triangle.depth = triangle.plane([p0[2], p1[2], p2[2]]);
+        Some(triangle)
+    }
+
+    /// The `[a, b, c]` of a value given at the three corners: the corner values
+    /// weighted by the edge functions.
+    pub fn plane(&self, corners: [f32; 3]) -> [f32; 3] {
+        let e = &self.edges;
+        std::array::from_fn(|k| {
+            (e[0][k] * corners[0] + e[1][k] * corners[1] + e[2][k] * corners[2]) / self.area
         })
     }
 
@@ -79,12 +119,73 @@ impl ScreenTriangle {
 
     /// Draws the part of the triangle that lies in the rows of this band.
     /// `color` and `depth` hold whole rows, starting at screen row `first_row`.
-    pub fn draw(&self, color: &mut [u32], depth: &mut [f32], width: usize, first_row: usize) {
+    pub fn draw(
+        &self,
+        color: &mut [u32],
+        depth: &mut [f32],
+        width: usize,
+        first_row: usize,
+        textured: &[Textured],
+        textures: &[Arc<Texture>],
+    ) {
+        match self.paint {
+            Paint::Solid(solid) => {
+                self.scan(color, depth, width, first_row, |mut bits, colors, _, _| {
+                    if bits == 0xFF {
+                        colors.fill(solid);
+                    } else {
+                        while bits != 0 {
+                            colors[bits.trailing_zeros() as usize] = solid;
+                            bits &= bits - 1;
+                        }
+                    }
+                });
+            }
+            Paint::Textured(index) => {
+                let t = &textured[index as usize];
+                let texture = &*textures[t.texture as usize];
+                let lanes = f32x8::from(LANES);
+                self.scan(color, depth, width, first_row, |mut bits, colors, x, y| {
+                    let px = f32x8::splat(x as f32) + lanes;
+                    let at = |f: [f32; 3]| {
+                        px * f32x8::splat(f[0]) + f32x8::splat(f[1] * y as f32 + f[2])
+                    };
+                    let w = f32x8::splat(1.0) / at(t.planes[0]);
+                    let within = |value: f32x8, n: usize| {
+                        value
+                            .min(f32x8::splat(t.uv_max[n]))
+                            .max(f32x8::splat(t.uv_min[n]))
+                            .to_array()
+                    };
+                    let u = within(at(t.planes[1]) * w, 0);
+                    let v = within(at(t.planes[2]) * w, 1);
+                    while bits != 0 {
+                        let lane = bits.trailing_zeros() as usize;
+                        colors[lane] = shade(texture.sample(u[lane], v[lane]), t.light);
+                        bits &= bits - 1;
+                    }
+                });
+            }
+        }
+    }
+
+    /// Finds the visible pixels and updates their depth. `paint` gets them 8 at
+    /// a time: which ones (one bit each), where to write, and the screen x and y
+    /// of the first. It is a generic parameter, so each kind of paint gets its
+    /// own compiled loop with no call overhead.
+    #[inline(always)]
+    fn scan(
+        &self,
+        color: &mut [u32],
+        depth: &mut [f32],
+        width: usize,
+        first_row: usize,
+        mut paint: impl FnMut(u32, &mut [u32], usize, usize),
+    ) {
         let rows = depth.len() / width;
         let y_start = self.min_y.max(first_row);
         let y_end = self.max_y.min(first_row + rows);
 
-        const LANES: [f32; 8] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
         let lanes = f32x8::from(LANES);
         let zero = f32x8::splat(0.0);
         let eight = f32x8::splat(8.0);
@@ -111,7 +212,8 @@ impl ScreenTriangle {
             let color_row = &mut color[row + self.min_x..row + self.max_x];
 
             let mut entered = false;
-            for (depths, colors) in depth_row.chunks_mut(8).zip(color_row.chunks_mut(8)) {
+            let chunks = depth_row.chunks_mut(8).zip(color_row.chunks_mut(8));
+            for (chunk, (depths, colors)) in chunks.enumerate() {
                 let inside = e0.simd_ge(zero) & e1.simd_ge(zero) & e2.simd_ge(zero);
                 if inside.any() {
                     entered = true;
@@ -121,18 +223,11 @@ impl ScreenTriangle {
                     let old = f32x8::from(old);
 
                     let visible = inside & z.simd_lt(old);
-                    let mut bits = visible.to_bitmask();
+                    let bits = visible.to_bitmask();
                     if bits != 0 {
                         let new = visible.blend(z, old).to_array();
                         depths.copy_from_slice(&new[..depths.len()]);
-                        if bits == 0xFF {
-                            colors.fill(self.color);
-                        } else {
-                            while bits != 0 {
-                                colors[bits.trailing_zeros() as usize] = self.color;
-                                bits &= bits - 1;
-                            }
-                        }
+                        paint(bits, colors, self.min_x + chunk * 8, y);
                     }
                 } else if entered {
                     // A triangle covers one stretch per row: nothing further right.

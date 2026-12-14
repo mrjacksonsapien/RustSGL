@@ -2,9 +2,13 @@
 //!
 //! cargo run --release --example benchmark
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rust_sgl::{Camera, Color, Cube, Mesh, Renderer, Scene, Triangle, Vector3, Vertex};
+use rust_sgl::{
+    Camera, Color, Cube, DirectionalLight, Mesh, Renderer, Scene, Texture, Triangle, Vector2,
+    Vector3, Vertex,
+};
 
 const WIDTH: usize = 640;
 const HEIGHT: usize = 480;
@@ -56,6 +60,35 @@ fn overdraw() -> Scene {
     scene
 }
 
+fn checkers() -> Arc<Texture> {
+    Arc::new(Texture::from_fn(64, 64, |x, y| {
+        if (x / 8 + y / 8) % 2 == 0 {
+            Color::RED
+        } else {
+            Color::GREEN
+        }
+    }))
+}
+
+/// Puts a light on a scene and a texture on every one of its triangles.
+fn lit_and_textured(mut scene: Scene) -> Scene {
+    scene.light = Some(DirectionalLight::new(Vector3::new(0.3, 0.7, 0.6)));
+    let texture = checkers();
+    let uv = Vector2::new;
+    let mut result = Scene::new(scene.current_camera);
+    result.light = scene.light;
+    for mesh in scene.meshes() {
+        let mut copy = Mesh::new(mesh.vertices.clone(), mesh.triangles.clone(), mesh.position);
+        copy.rotation = mesh.rotation;
+        for t in &mut copy.triangles {
+            t.uvs = Some([uv(0.0, 0.0), uv(1.0, 0.0), uv(1.0, 1.0)]);
+        }
+        copy.texture = Some(texture.clone());
+        result.add(copy);
+    }
+    result
+}
+
 /// Average time of one frame over about a second.
 fn measure(renderer: &mut Renderer, scene: &Scene) -> Duration {
     let mut buffer = vec![0; WIDTH * HEIGHT];
@@ -73,18 +106,21 @@ fn measure(renderer: &mut Renderer, scene: &Scene) -> Duration {
 type Builder = fn() -> Scene;
 
 fn main() {
-    let scenes: [(&str, Builder); 3] = [
+    let scenes: [(&str, Builder); 6] = [
         ("one cube", one_cube),
         ("500 cubes", many_cubes),
         ("20x overdraw", overdraw),
+        ("one cube, lit+textured", || lit_and_textured(one_cube())),
+        ("500, lit+textured", || lit_and_textured(many_cubes())),
+        ("20x, lit+textured", || lit_and_textured(overdraw())),
     ];
     println!("{WIDTH}x{HEIGHT}, milliseconds per frame");
-    println!("{:<14}{:>10}{:>14}", "scene", "1 thread", "all threads");
+    println!("{:<24}{:>10}{:>14}", "scene", "1 thread", "all threads");
     for (name, build) in scenes {
         let scene = build();
         let ms = |mut r: Renderer| measure(&mut r, &scene).as_secs_f64() * 1000.0;
         println!(
-            "{name:<14}{:>10.3}{:>14.3}",
+            "{name:<24}{:>10.3}{:>14.3}",
             ms(Renderer::with_threads(1)),
             ms(Renderer::new())
         );

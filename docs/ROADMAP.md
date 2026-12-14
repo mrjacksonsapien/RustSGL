@@ -5,6 +5,8 @@
 - Library with SGL's objects and conventions, port of the demo.
 - Pipeline: transform, cull, clip, fill with depth test.
 - First optimizations: SIMD filling, threads, buffer reuse. See [ARCHITECTURE.md](ARCHITECTURE.md#performance).
+- Lighting: one directional light, flat shading.
+- Textures: perspective-correct, nearest pixel, BMP loading.
 
 ## Next
 
@@ -13,8 +15,8 @@
 | Try the controls by hand and tune speed and sensitivity | Flying around feels like the SGL demo |
 | Frame-rate limit (today the loop runs as fast as it can) | The demo does not keep a core busy for nothing |
 | Color blending | Gradient triangle |
-| Lighting | Shaded cube with one directional light |
-| Textures | Textured cube without perspective distortion |
+| Smooth lighting | A sphere without visible facets (normals per corner) |
+| Smoother textures | Bilinear filtering and mipmaps: no blocks up close, no shimmer far away |
 
 ## Open questions
 
