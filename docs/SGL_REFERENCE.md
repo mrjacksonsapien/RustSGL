@@ -64,6 +64,7 @@ With pointer lock on, the click that captures the mouse is not passed to the pro
 | 1 | Model matrix | `convertSceneToFlatArrays` | `Renderer::process_mesh` (model and view combined) |
 | 2 | View matrix | `applyMatrixToVertices` | same |
 | 3 | Back-face culling | `cull` | `faces_camera` |
+| | Lighting (optional) | none | `brightness` |
 | 4 | Projection | `applyMatrixToVertices` | `process_mesh` |
 | 5 | Clipping | `clip` | `clip::clip`, only for triangles that cross a plane |
 | 6 | Divide by w | `applyPerspectiveDivisionToClipVertices` | `to_screen` |

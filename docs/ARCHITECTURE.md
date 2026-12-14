@@ -10,12 +10,12 @@
   Renderer (private)   transformed vertices, screen triangles      flat lists, reused between frames
                                 │
                                 ▼
-                       cull → project → clip → fill → [u32] pixels
+                       cull → light → project → clip → fill → [u32] pixels
 ```
 
 OOP on the outside, data-oriented on the inside.
 
-Modules depend one way: `math` ← `scene` ← `render` ← `app`. (`math` also reads `Camera` to build its matrices, as SGL does.) The renderer only needs a `&mut [u32]` and a size, so it is tested without a window.
+Modules depend one way: `math` ← `scene` ← `render` ← `app`. (`math` also reads `Camera` to build its matrices, as SGL does. `texture` holds images and color shading: `scene` and `render` use it, and it takes only `Color` from `scene`.) The renderer only needs a `&mut [u32]` and a size, so it is tested without a window.
 
 ## Ownership: why handles
 

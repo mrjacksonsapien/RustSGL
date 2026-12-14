@@ -8,7 +8,7 @@ RustSGL is a Rust port of [SGL](https://github.com/mrjacksonsapien/SGL), a small
 
 1. **Much better performance** than SGL.
 2. **The same interface and behaviour**: `Vertex` and `Triangle` make a `Mesh`, meshes go in a `Scene`, a `Camera` looks at it. A scene ported from SGL draws the same picture.
-3. **Later, new features**: color blending, lighting, textures.
+3. **New features**: lighting and textures (done), color blending (next). The project is a work in progress.
 
 ## Hard rules
 
