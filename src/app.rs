@@ -22,6 +22,10 @@ pub trait SGLApp {
     /// Return a scene to replace the current one.
     fn update(&mut self, scene: &mut Scene, delta_time: f32) -> Option<Scene>;
     fn on_input(&mut self, event: InputEvent, scene: &mut Scene);
+
+    /// Called after the scene is drawn, to paint on top of it (a crosshair,
+    /// a menu). `buffer` holds `0x00RRGGBB` pixels, row by row.
+    fn overlay(&mut self, _buffer: &mut [u32], _width: usize, _height: usize) {}
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -120,6 +124,8 @@ impl<A: SGLApp> AppState<A> {
             size.width as usize,
             size.height as usize,
         );
+        self.user_app
+            .overlay(&mut buffer, size.width as usize, size.height as usize);
         screen.window.pre_present_notify();
         buffer.present().expect("present frame");
     }
@@ -180,8 +186,14 @@ impl<A: SGLApp> ApplicationHandler for AppState<A> {
                     winit::event::MouseButton::Middle => MouseButton::Middle,
                     _ => return,
                 };
-                if self.pointer_lock && pressed && matches!(button, MouseButton::Left) {
+                if self.pointer_lock
+                    && pressed
+                    && !self.locked
+                    && matches!(button, MouseButton::Left)
+                {
+                    // This click only captures the mouse; the program never sees it.
                     self.set_locked(true);
+                    return;
                 }
                 self.send(InputEvent::MouseButton { button, pressed });
             }

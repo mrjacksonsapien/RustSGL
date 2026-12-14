@@ -87,7 +87,7 @@ impl Renderer {
         }
 
         self.depth.resize(width * height, f32::INFINITY);
-        self.fill(buffer, width, height);
+        self.fill(buffer, width, height, scene.background.to_u32());
     }
 
     /// Everything up to pixel coordinates, for one mesh.
@@ -184,7 +184,7 @@ impl Renderer {
 
     /// Clears the image and fills the triangles, in horizontal bands shared
     /// between threads. Bands never overlap, so threads need no locking per pixel.
-    fn fill(&mut self, buffer: &mut [u32], width: usize, height: usize) {
+    fn fill(&mut self, buffer: &mut [u32], width: usize, height: usize, background: u32) {
         let triangles = &self.triangles;
         let (textured, textures) = (&self.textured, &self.textures);
         // Each extra thread costs about as much to start as drawing thousands of
@@ -200,7 +200,7 @@ impl Renderer {
         let band_rows = height.div_ceil(threads * BANDS_PER_THREAD).max(1);
 
         let draw_band = |index: usize, color: &mut [u32], depth: &mut [f32]| {
-            color.fill(0);
+            color.fill(background);
             depth.fill(f32::INFINITY);
             let first_row = index * band_rows;
             let end_row = first_row + depth.len() / width;
@@ -300,9 +300,12 @@ fn brightness(light: &DirectionalLight, normal: [f32; 3]) -> u32 {
 /// Perspective division, then the same pixel mapping as SGL.
 fn to_screen<const N: usize>(c: &[f32; N], width: usize, height: usize) -> [f32; 3] {
     let inverse_w = 1.0 / c[3];
+    // Rounded to 1/256 of a pixel. A triangle cut at the screen's edge lands a
+    // hair inside it otherwise, leaving the first column or row uncovered.
+    let snap = |v: f32| (v * 256.0).round() / 256.0;
     [
-        (c[0] * inverse_w + 1.0) * 0.5 * width as f32,
-        (1.0 - c[1] * inverse_w) * 0.5 * height as f32,
+        snap((c[0] * inverse_w + 1.0) * 0.5 * width as f32),
+        snap((1.0 - c[1] * inverse_w) * 0.5 * height as f32),
         c[2] * inverse_w,
     ]
 }
@@ -354,6 +357,13 @@ mod tests {
     }
 
     #[test]
+    fn empty_pixels_take_the_background_color() {
+        let mut scene = scene();
+        scene.background = Color::BLUE;
+        assert!(render(&scene, 1).iter().all(|&p| p == Color::BLUE.to_u32()));
+    }
+
+    #[test]
     fn nearer_triangle_wins_in_both_draw_orders() {
         for order in [[2.0, 4.0], [4.0, 2.0]] {
             let mut scene = scene();
@@ -398,6 +408,63 @@ mod tests {
             Color::GREEN,
         ));
         assert_eq!(render(&scene, 1)[H / 2 * W + W / 2], Color::GREEN.to_u32());
+    }
+
+    #[test]
+    fn triangles_cut_at_the_screen_edges_cover_the_edge_pixels() {
+        let mut scene = scene();
+        for step in 0..100 {
+            // Far bigger than the screen, at many depths.
+            let mut mesh = wall(1.0 + step as f32 * 0.0137, Color::RED);
+            mesh.scale = Vector3::new(3.0, 3.0, 1.0);
+            scene.add(mesh);
+            let image = render(&scene, 1);
+            assert!(image.iter().all(|&p| p == Color::RED.to_u32()), "{step}");
+        }
+    }
+
+    #[test]
+    fn a_detailed_ball_does_not_show_through_a_wall_in_front_of_it() {
+        // Thousands of triangles, many of them slivers at the ball's outline.
+        let (rings, segments) = (48, 64);
+        let point = |ring: usize, segment: usize| {
+            let down = std::f32::consts::PI * ring as f32 / rings as f32;
+            let around = std::f32::consts::TAU * segment as f32 / segments as f32;
+            Vertex::new(Vector3::new(
+                2.2 * down.sin() * around.cos(),
+                2.2 * down.cos(),
+                2.2 * down.sin() * around.sin(),
+            ))
+        };
+        let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
+        for ring in 0..rings {
+            for segment in 0..segments {
+                let n = vertices.len();
+                vertices.extend([
+                    point(ring, segment),
+                    point(ring, segment + 1),
+                    point(ring + 1, segment + 1),
+                    point(ring + 1, segment),
+                ]);
+                // Both windings, so that the test does not depend on which is out.
+                for [a, b, c] in [[0, 1, 2], [0, 2, 3], [0, 2, 1], [0, 3, 2]] {
+                    triangles.push(Triangle::new(n + a, n + b, n + c, Color::GREEN));
+                }
+            }
+        }
+        let mut scene = scene();
+        scene.current_camera.far = 80.0;
+        scene.current_camera.near = 0.05;
+        scene.add(wall(9.0, Color::RED));
+        let ball = scene.add(Mesh::new(vertices, triangles, Vector3::default()));
+        for step in 0..50 {
+            let mesh = scene.mesh_mut(ball).unwrap();
+            mesh.position = Vector3::new(step as f32 * 0.037 - 0.9, 0.3, 18.0);
+            mesh.rotation = Vector3::new(step as f32 * 3.1, step as f32 * 7.3, 0.0);
+            let image = render(&scene, 1);
+            let through = image.iter().filter(|&&p| p == Color::GREEN.to_u32());
+            assert_eq!(through.count(), 0, "step {step}");
+        }
     }
 
     #[test]

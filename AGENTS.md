@@ -36,6 +36,7 @@ The owner wants to **understand** the project: explain what you are doing and wh
 | `src/main.rs` | Port of SGL's demo |
 | `examples/benchmark.rs` | Frame times without a window |
 | `examples/lighting.rs` | Lit and textured cubes |
+| `examples/pebblefield/` | A small block sandbox game built on the engine |
 | [docs/SGL_REFERENCE.md](docs/SGL_REFERENCE.md) | How SGL maps to this code |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design, reasons, measurements |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | What is next |

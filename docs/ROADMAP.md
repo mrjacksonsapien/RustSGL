@@ -7,6 +7,7 @@
 - First optimizations: SIMD filling, threads, buffer reuse. See [ARCHITECTURE.md](ARCHITECTURE.md#performance).
 - Lighting: one directional light, flat shading.
 - Textures: perspective-correct, nearest pixel, BMP loading.
+- Pebblefield, a small block sandbox (`cargo run --release --example pebblefield`).
 
 ## Next
 

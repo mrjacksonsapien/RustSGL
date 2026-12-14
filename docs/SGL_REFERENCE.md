@@ -50,6 +50,10 @@ All optional: a scene that uses none of them draws as before.
 | `mesh.texture = Some(Arc::new(texture))` | The mesh's image |
 | `Triangle::new(..).with_uvs([a, b, c])` | Where the triangle's corners sit on it; replaces the color |
 | `Cube::textured(position, texture)` | A cube with the image on every face |
+| `scene.background` | Color of the pixels no triangle covers |
+| `SGLApp::overlay` | Paint over the finished frame |
+
+With pointer lock on, the click that captures the mouse is not passed to the program.
 
 `cargo run --release --example lighting` shows them.
 

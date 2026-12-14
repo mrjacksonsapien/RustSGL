@@ -271,6 +271,8 @@ pub struct Scene {
     pub current_camera: Camera,
     /// `None`, the default, shows every color as it is, like SGL.
     pub light: Option<DirectionalLight>,
+    /// Color where no triangle is drawn. Black by default, like SGL.
+    pub background: Color,
     slots: Vec<Slot>,
 }
 
@@ -279,6 +281,7 @@ impl Scene {
         Self {
             current_camera: camera,
             light: None,
+            background: Color::new(0, 0, 0),
             slots: Vec::new(),
         }
     }

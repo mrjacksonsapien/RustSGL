@@ -40,7 +40,8 @@ pub(crate) struct Textured {
 /// A triangle already in pixel coordinates, ready to fill.
 #[derive(Clone, Copy)]
 pub(crate) struct ScreenTriangle {
-    /// `[a, b, c]` of the three edge functions; all are >= 0 inside.
+    /// `[a, b, c]` of the three edge functions; all are >= 0 inside. Their x
+    /// and y, like those of every `[a, b, c]` here, count from `(min_x, min_y)`.
     edges: [[f32; 3]; 3],
     /// `[a, b, c]` of the depth.
     depth: [f32; 3],
@@ -57,6 +58,26 @@ impl ScreenTriangle {
     /// Corners are `[x, y, depth]`. Returns `None` if no pixel can be covered.
     pub fn new(corners: [[f32; 3]; 3], paint: Paint, width: usize, height: usize) -> Option<Self> {
         let [p0, p1, p2] = corners;
+
+        let low = |a: f32, b: f32, c: f32| a.min(b).min(c).floor().max(0.0) as usize;
+        let high = |a: f32, b: f32, c: f32, limit: usize| {
+            (a.max(b).max(c).ceil().max(0.0) as usize).min(limit)
+        };
+        let min_x = low(p0[0], p1[0], p2[0]);
+        let max_x = high(p0[0], p1[0], p2[0], width);
+        let min_y = low(p0[1], p1[1], p2[1]);
+        let max_y = high(p0[1], p1[1], p2[1], height);
+        if min_x >= max_x || min_y >= max_y {
+            return None;
+        }
+
+        // From here on, positions are measured from the triangle's own top-left
+        // pixel. Numbers stay small, which keeps thin triangles accurate:
+        // measured from the screen's corner, their depth could come out so
+        // wrong that they showed through walls.
+        let relative = |p: [f32; 3]| [p[0] - min_x as f32, p[1] - min_y as f32, p[2]];
+        let [p0, p1, p2] = [p0, p1, p2].map(relative);
+
         let edge = |from: [f32; 3], to: [f32; 3]| {
             [
                 from[1] - to[1],
@@ -76,18 +97,6 @@ impl ScreenTriangle {
             edges = edges.map(|e| e.map(|v| -v));
         }
         let area = area.abs();
-
-        let low = |a: f32, b: f32, c: f32| a.min(b).min(c).floor().max(0.0) as usize;
-        let high = |a: f32, b: f32, c: f32, limit: usize| {
-            (a.max(b).max(c).ceil().max(0.0) as usize).min(limit)
-        };
-        let min_x = low(p0[0], p1[0], p2[0]);
-        let max_x = high(p0[0], p1[0], p2[0], width);
-        let min_y = low(p0[1], p1[1], p2[1]);
-        let max_y = high(p0[1], p1[1], p2[1], height);
-        if min_x >= max_x || min_y >= max_y {
-            return None;
-        }
 
         let mut triangle = Self {
             edges,
@@ -171,7 +180,7 @@ impl ScreenTriangle {
 
     /// Finds the visible pixels and updates their depth. `paint` gets them 8 at
     /// a time: which ones (one bit each), where to write, and the screen x and y
-    /// of the first. It is a generic parameter, so each kind of paint gets its
+    /// of the first, counted from the triangle's own corner. It is a generic parameter, so each kind of paint gets its
     /// own compiled loop with no call overhead.
     #[inline(always)]
     fn scan(
@@ -190,14 +199,11 @@ impl ScreenTriangle {
         let zero = f32x8::splat(0.0);
         let eight = f32x8::splat(8.0);
 
-        // Like SGL, a pixel is sampled at its top-left corner.
-        let start_x = self.min_x as f32;
-
         for y in y_start..y_end {
-            let py = y as f32;
-            let at_start = |f: [f32; 3]| {
-                f32x8::splat(f[0] * start_x + f[1] * py + f[2]) + lanes * f32x8::splat(f[0])
-            };
+            // Like SGL, a pixel is sampled at its top-left corner.
+            let py = (y - self.min_y) as f32;
+            let at_start =
+                |f: [f32; 3]| f32x8::splat(f[1] * py + f[2]) + lanes * f32x8::splat(f[0]);
             let mut e0 = at_start(self.edges[0]);
             let mut e1 = at_start(self.edges[1]);
             let mut e2 = at_start(self.edges[2]);
@@ -227,7 +233,7 @@ impl ScreenTriangle {
                     if bits != 0 {
                         let new = visible.blend(z, old).to_array();
                         depths.copy_from_slice(&new[..depths.len()]);
-                        paint(bits, colors, self.min_x + chunk * 8, y);
+                        paint(bits, colors, chunk * 8, y - self.min_y);
                     }
                 } else if entered {
                     // A triangle covers one stretch per row: nothing further right.
